@@ -7,7 +7,7 @@ DEFAULT_LAYOUT = "retro" -- on android it's forced to "mobile", check code bello
 Services = { website = "", updater = "", stats = "", crash = "", feedback = "", status = "" }
 
 -- Private network only; both login and game must be reachable through Tailscale.
-Servers = { Tibia860 = "100.109.160.22:7171:860" }
+Servers = { Tibia860 = "100.91.204.103:7171:860" }
 
 --Server = "ws://otclient.ovh:3000/"
 --Server = "ws://127.0.0.1:88/"

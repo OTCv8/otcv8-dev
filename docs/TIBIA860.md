@@ -4,7 +4,7 @@ Windows: extract Tibia860-Windows.zip. Copy your authorized `Tibia.dat` and `Tib
 
 Android: install Tibia860-Android-arm64.apk (development-signed). On first launch, select your authorized DAT and SPR through the Android document picker. They stay in this app's private storage. No storage-wide permission is needed. This is an ARM64 build, minimum Android 8, target Android 15; native libraries must pass the 16 KiB alignment check. A build does not establish device compatibility; install/login/play testing is still required.
 
-Connect the device to the authorized Tailscale network. Default server is `100.109.160.22:7171`, protocol 860. The server must advertise the reachable private address for game port 7172 too. Custom servers remain configurable. Loopback is only appropriate with an explicit tunnel on that device.
+Connect the device to the authorized Tailscale network. Default server is `100.91.204.103:7171`, protocol 860. The server must advertise the reachable private address for game port 7172 too. Custom servers remain configurable. Loopback is only appropriate with an explicit tunnel on that device.
 
 The public packages intentionally omit DAT/SPR and credentials. No external updater, crash service or telemetry is enabled. OpenTibia RSA and standard 8.60 feature negotiation are used; no extra protocol features are added.
 
