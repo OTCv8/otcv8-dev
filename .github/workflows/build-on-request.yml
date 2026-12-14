@@ -1,200 +1,141 @@
-name: Build on request
-on: [workflow_dispatch]
-
+name: Tibia 860 private-network clients
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [both, windows, android]
+        default: both
+permissions:
+  contents: read
+concurrency:
+  group: tibia860-${{ github.ref }}-${{ inputs.platform }}
+  cancel-in-progress: false
 jobs:
-  Windows:
-    name: Build windows version
-    runs-on: windows-2019
+  windows:
+    if: inputs.platform != 'android'
+    runs-on: windows-2022
     timeout-minutes: 120
-
+    defaults:
+      run:
+        shell: pwsh
     steps:
-    - name: Checkout
-      uses: actions/checkout@v2
-      with:
-          submodules: recursive
-
-    - name: Setup MSBuild and add to PATH
-      uses: microsoft/setup-msbuild@v1.0.2
-      id: setup_msbuild
-
-    - name: Run vcpkg
-      uses: lukka/run-vcpkg@v7
-      with:
-        vcpkgDirectory: ${{ runner.workspace }}/vcpkg/
-        vcpkgTriplet: x86-windows-static
-        vcpkgGitCommitId: 3b3bd424827a1f7f4813216f6b32b6c61e386b2e
-        vcpkgArguments: >
-          boost-iostreams boost-asio boost-beast boost-system boost-variant boost-lockfree boost-process boost-program-options boost-uuid boost-filesystem
-          luajit glew physfs openal-soft libogg libvorbis zlib libzip bzip2 openssl
-
-    - name: Integrate vcpkg
-      run: |
-        ${{ runner.workspace }}/vcpkg/vcpkg integrate install
-        
-    - name: Compile otclient_dx
-      timeout-minutes: 20
-      run: |
-        cd vc16
-        MSBuild /property:Configuration=DirectX /p:BUILD_REVISION=${{github.run_number}}
-        
-    - name: Compile otclient_gl
-      timeout-minutes: 20
-      run: |
-        cd vc16
-        MSBuild /property:Configuration=OpenGL /p:BUILD_REVISION=${{github.run_number}}
-
-    #- name: Sign binaries
-    #  run: |
-    #     .\tools\sign\signtool.exe sign /f .\tools\sign\certificate.pfx /p ${{ secrets.SIGN_PASSWORD }} /fd SHA256 /t http://timestamp.digicert.com /d "OTclientV8" otclient_gl.exe
-    #     .\tools\sign\signtool.exe sign /f .\tools\sign\certificate.pfx /p ${{ secrets.SIGN_PASSWORD }} /fd SHA256 /t http://timestamp.digicert.com /d "OTclientV8" otclient_dx.exe
-
-    - name: Upload binaries
-      uses: 'actions/upload-artifact@v2'
-      with:
-        name: Download-binaries
-        path: |
-          otclient_gl.exe
-          otclient_dx.exe
-        if-no-files-found: error
-
-  Android:
-    name: Build android version
-    runs-on: windows-2019
-    timeout-minutes: 120
-
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/
+            /vc16/
+            /ci/
+            /docs/TIBIA860.md
+            /modules/
+            /layouts/
+            /mods/
+            /data/
+            !/data/things/
+            /init.lua
+            /LICENSE
+      - uses: microsoft/setup-msbuild@v2
+      - uses: actions/cache@v4
+        with:
+          path: .vcpkg-cache
+          key: win32-static-vcpkg-f7423ee180c4b7f40d43402c2feb3859161ef625
+          restore-keys: win32-static-vcpkg-f7423ee180c4b7f40d43402c2feb3859161ef625-
+      - name: Install pinned native dependencies
+        env:
+          VCPKG_MAX_CONCURRENCY: '2'
+          VCPKG_KEEP_ENV_VARS: PKG_CONFIG
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = @('C:/Strawberry/c/bin/pkg-config.exe','C:/msys64/mingw64/bin/pkg-config.exe','C:/msys64/ucrt64/bin/pkg-config.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (!$pkg) { choco install pkgconfiglite -y --no-progress; $pkg = (Get-Command pkg-config.exe).Source }
+          $env:PKG_CONFIG=$pkg
+          & $pkg --version
+          git clone --filter=blob:none https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP/vcpkg"
+          git -C "$env:RUNNER_TEMP/vcpkg" checkout f7423ee180c4b7f40d43402c2feb3859161ef625
+          & "$env:RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE) { throw 'vcpkg bootstrap failed' }
+          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
+          $env:VCPKG_BINARY_SOURCES="clear;files,$((Resolve-Path .vcpkg-cache).Path),readwrite"
+          & "$env:RUNNER_TEMP/vcpkg/vcpkg.exe" install --triplet x86-windows-static --x-install-root="$env:RUNNER_TEMP/installed" boost-iostreams boost-asio boost-beast boost-system boost-variant boost-lockfree boost-process boost-program-options boost-uuid boost-filesystem luajit glew physfs openal-soft libogg libvorbis zlib libzip bzip2 openssl liblzma
+          if ($LASTEXITCODE) { throw 'Dependency build failed' }
+          & "$env:RUNNER_TEMP/vcpkg/vcpkg.exe" integrate install
+      - name: Save compiled dependency cache even after a later failure
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .vcpkg-cache
+          key: win32-static-vcpkg-f7423ee180c4b7f40d43402c2feb3859161ef625-${{ github.run_id }}
+      - name: Build portable Windows executable
+        run: |
+          msbuild vc16/otclient.vcxproj /m:2 /p:Configuration=OpenGL /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:VcpkgInstalledDir="$env:RUNNER_TEMP/installed/" /p:VcpkgRoot="$env:RUNNER_TEMP/vcpkg/" /p:BUILD_REVISION=${{ github.run_number }} /verbosity:minimal
+          if ($LASTEXITCODE) { throw 'Windows compilation failed' }
+          python ci/package.py --output dist/Tibia860-Windows.zip --exe otclient_gl.exe
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tibia860-Windows
+          path: dist/Tibia860-Windows.zip
+          if-no-files-found: error
+          retention-days: 14
+  android:
+    if: inputs.platform != 'windows'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
-    - name: Checkout
-      uses: actions/checkout@v2
-      with:
-          submodules: recursive
-
-    - name: Setup MSBuild and add to PATH
-      uses: microsoft/setup-msbuild@v1.0.2
-      id: setup_msbuild
-
-    - name: Create data.zip for android
-      run: |
-        powershell -ExecutionPolicy Bypass -File .\create_android_assets.ps1
-
-    - name: Decompress android libs
-      run: |
-        7z x android_libs.7z -aoa -oC:\android
-
-    - name: Install android
-      run: |
-        $sdkRoot = "C:\Android\android-sdk"
-        $sdkManager = "$sdkRoot\cmdline-tools\latest\bin\sdkmanager.bat"
-        Install-AndroidSDKPackages -AndroidSDKManagerPath $sdkManager `
-                                  -AndroidSDKRootPath $sdkRoot `
-                                  -AndroidPackages "ndk;21.4.7075529"
-
-    - name: Build for android
-      timeout-minutes: 25
-      run: |
-        cd android
-        $env:VS_NdkRoot="C:\Android\android-sdk\ndk\21.4.7075529"
-        MSBuild.exe /p:Configuration=Release /p:Platform="ARM64" /p:BUILD_REVISION=${{github.run_number}}
-
-    - name: Upload binaries
-      uses: 'actions/upload-artifact@v2'
-      with:
-        name: Download-binaries
-        path: |
-          otclientv8.apk
-        if-no-files-found: error
-
-  Mac:
-    name: Build mac os version
-    runs-on: 	macos-11
-    timeout-minutes: 120
-
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v2
-      with:
-          submodules: recursive
-
-    - name: Get latest CMake
-      uses: lukka/get-cmake@latest
-
-    - name: MacOS - install physfs pkgconfig luajit xquartz
-      run: brew install physfs pkgconfig luajit xquartz
-
-    - name: Run vcpkg
-      uses: lukka/run-vcpkg@v7
-      with:
-        vcpkgArguments: >
-          boost-iostreams boost-asio boost-system boost-variant boost-lockfree boost-beast glew 
-          boost-filesystem boost-uuid libogg libvorbis zlib opengl libzip openal-soft bzip2
-          boost-process openssl
-        vcpkgDirectory: ${{ runner.workspace }}/vcpkg/
-        vcpkgTriplet: x64-osx
-        vcpkgGitCommitId: 761c81d43335a5d5ccc2ec8ad90bd7e2cbba734e
-
-    - name: Build with CMake
-      uses: lukka/run-cmake@v3
-      with:
-        buildDirectory: ${{ runner.workspace }}/build
-        cmakeAppendedArgs: '-G Ninja -DCMAKE_BUILD_TYPE="Release" -DVERSION=${{github.run_number}}'
-        cmakeListsOrSettingsJson: CMakeListsTxtAdvanced
-        useVcpkgToolchainFile: true
-
-    - name: Change name
-      run: |
-        mv '${{ runner.workspace }}/build/otclient' '${{ runner.workspace }}/build/otclient_mac'
-
-    - name: Upload otclient
-      uses: actions/upload-artifact@v2
-      with:
-        name: Download-binaries
-        path: |
-          ${{ runner.workspace }}/build/otclient_mac
-        if-no-files-found: error
-
-  Linux:
-    name: Build linux version
-    runs-on: ubuntu-20.04
-    timeout-minutes: 120
-
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v2
-      with:
-          submodules: recursive
-
-    - name: Get latest CMake
-      uses: lukka/get-cmake@latest
-
-    - name: Ubuntu - install opengl lua5.1 luajit
-      run: sudo apt update && sudo apt install -y libglew-dev liblua5.1-0-dev libluajit-5.1-dev
-
-    - name: Run vcpkg
-      uses: lukka/run-vcpkg@v7
-      with:
-        vcpkgArguments: >
-          boost-iostreams boost-asio boost-system boost-variant boost-lockfree boost-beast glew 
-          boost-filesystem boost-uuid libogg libvorbis zlib opengl libzip openal-soft bzip2
-          boost-process openssl physfs
-        vcpkgDirectory: ${{ runner.workspace }}/vcpkg/
-        vcpkgTriplet: x64-linux
-        vcpkgGitCommitId: 761c81d43335a5d5ccc2ec8ad90bd7e2cbba734e
-
-    - name: Build with CMake
-      uses: lukka/run-cmake@v3
-      with:
-        buildDirectory: ${{ runner.workspace }}/build
-        cmakeAppendedArgs: '-G Ninja -DCMAKE_BUILD_TYPE="Release" -DVERSION=${{github.run_number}}'
-        cmakeListsOrSettingsJson: CMakeListsTxtAdvanced
-        useVcpkgToolchainFile: true
-
-    - name: Change name
-      run: |
-        mv '${{ runner.workspace }}/build/otclient' '${{ runner.workspace }}/build/otclient_linux'
-
-    - name: Upload otclient
-      uses: actions/upload-artifact@v2
-      with:
-        name: Download-binaries
-        path: |
-          ${{ runner.workspace }}/build/otclient_linux
-        if-no-files-found: error
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/
+            /ci/
+            /android/
+            /android-modern/
+            /android_libs.7z
+            /docs/TIBIA860.md
+            /modules/
+            /layouts/
+            /mods/
+            /data/
+            !/data/things/
+            /init.lua
+            /LICENSE
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Prepare SDK and reusable ARM64 dependencies
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          mkdir -p "$RUNNER_TEMP/android-deps"
+          7z x android_libs.7z -o"$RUNNER_TEMP/android-deps" >/dev/null
+          include=$(find "$RUNNER_TEMP/android-deps" -path '*/include/lua.h' -o -path '*/include/luajit/lua.h' | head -1)
+          root=$(find "$RUNNER_TEMP/android-deps" -type d -name lib64 | head -1)
+          test -n "$root"
+          echo "ANDROID_DEPS=$(dirname "$root")" >> "$GITHUB_ENV"
+          python3 ci/package.py --output android/otclientv8/assets/data.zip
+      - name: Build Android ARM64 APK
+        working-directory: android-modern
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+        run: gradle --no-daemon --max-workers=2 :app:assembleDebug
+      - name: Verify ARM64 and 16 KiB ELF alignment
+        run: |
+          mkdir -p dist verify
+          cp android-modern/app/build/outputs/apk/debug/app-debug.apk dist/Tibia860-Android-arm64.apk
+          unzip -q dist/Tibia860-Android-arm64.apk 'lib/*' -d verify
+          python3 ci/check-android-elf.py verify/lib
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify dist/Tibia860-Android-arm64.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 dist/Tibia860-Android-arm64.apk > dist/apk-alignment.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tibia860-Android-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

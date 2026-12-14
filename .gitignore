@@ -126,3 +126,18 @@ ipch/
 # ReSharper is a .NET coding add-in
 _ReSharper*/
 *.[Rr]e[Ss]harper
+
+# Private game assets and signing credentials never belong in source control.
+*.dat
+*.spr
+*.jks
+*.keystore
+.env*
+android-modern/.gradle/
+android-modern/app/build/
+android-modern/local.properties
+build-client/
+dist/
+
+__pycache__/
+*.pyc
